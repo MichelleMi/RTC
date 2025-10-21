@@ -1,8 +1,8 @@
 {
-    "app_id":"your app id",
-    "app_key":"your app key",
-    "room_id":"your room id",
-    "user_id":"your user id",
+    "app_id":"68a2dd4f44dc8c0187568985",
+    "app_key":"5d12f5a4da1f49dca508320022ff2390",
+    "room_id":"RtcTestRoom01",
+    "user_id":"RtcTestUser01",
     "enable_audio":false,
     "enable_video":true,
     "enable_external_audio":false,

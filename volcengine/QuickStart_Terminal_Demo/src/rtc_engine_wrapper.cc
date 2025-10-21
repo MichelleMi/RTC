@@ -3,6 +3,8 @@
 #include "util/util.h"
 #include <functional>
 #include <memory>
+#include <ctime>
+#include <cstdio>
 #include "rtc/bytertc_advance.h"
 #include "TokenGenerator/TokenGenerator.h"
 
@@ -11,6 +13,7 @@
 
 RTCVideoEngineWrapper::RTCVideoEngineWrapper(){
 	m_threadLoop = std::make_unique<ThreadLoop>();
+	m_lastImageSaveTime = std::chrono::steady_clock::now();
 }
 
 RTCVideoEngineWrapper::~RTCVideoEngineWrapper() {
@@ -69,6 +72,9 @@ int RTCVideoEngineWrapper::RTCVideoEngineWrapper::init()
 	m_pVideoEngine->registerAudioFrameObserver(this);
 	LOG_INFO("音频数据观察者注册成功");
 	
+	// 创建远端音频保存文件
+	initRemoteAudioFile();
+	
 	// 启用远端音频数据回调（只关注远端音频接收）
 	bytertc::AudioFormat audioFormat;
 	audioFormat.sample_rate = bytertc::kAudioSampleRateAuto;  // 自动采样率
@@ -125,7 +131,7 @@ int RTCVideoEngineWrapper::joinRoom()
 	bytertc::RTCRoomConfig roomConfig;
 	roomConfig.stream_id = nullptr;
 	roomConfig.is_auto_subscribe_audio = true;
-	roomConfig.is_auto_subscribe_video = false;
+	roomConfig.is_auto_subscribe_video = true;
 
 	std::string token = TokenGenerator::generate(
 		appDataIns->app_id, appDataIns->app_key, 
@@ -156,6 +162,9 @@ int RTCVideoEngineWrapper::destory()
 		m_pRtcRoom->destroy();
 		m_pRtcRoom = nullptr;
 	}
+	
+	// 关闭远端音频文件
+	closeRemoteAudioFile();
 	
 	// 禁用音频数据回调并取消注册音频数据观察者
 	if (m_pVideoEngine) {
@@ -427,8 +436,20 @@ void RTCVideoEngineWrapper::onUserPublishStreamVideo(const char* stream_id, cons
 	std::string streamId = stream_id ? stream_id : "";
 	std::string roomId = stream_info.room_id ? stream_info.room_id : "";
 	std::string userId = stream_info.user_id ? stream_info.user_id : "";
-	LOG_INFO("[callback] streamId: " << streamId << "userid:" << userId << "room_id:" << roomId << " is_publish: " << is_publish);
-
+	LOG_INFO("[callback] streamId: " << streamId << " userid:" << userId << " room_id:" << roomId << " is_publish: " << is_publish);
+	
+	// 当用户发布视频流时，设置远端视频渲染器
+	if (is_publish && stream_id) {
+		bytertc::RemoteVideoSinkConfig config;
+		config.pixel_format = bytertc::kVideoPixelFormatI420;  // 使用 I420 格式
+		
+		int ret = m_pVideoEngine->setRemoteVideoSink(stream_id, this, config);
+		if (ret == 0) {
+			LOG_INFO("[视频设置] 成功为流 " << streamId << " (用户 " << userId << ") 设置远端视频渲染器");
+		} else {
+			LOG_ERROR("[视频设置] 为流 " << streamId << " (用户 " << userId << ") 设置远端视频渲染器失败，错误码: " << ret);
+		}
+	}
 }
 
 void RTCVideoEngineWrapper::onUserPublishStreamAudio(const char* stream_id, const bytertc::StreamInfo& stream_info, bool is_publish) {
@@ -578,6 +599,17 @@ void RTCVideoEngineWrapper::onRemoteUserAudioFrame(const char* stream_id, const 
 		<< ", 采样率: " << audio_frame.sampleRate() 
 		<< ", 声道数: " << audio_frame.channel() 
 		<< ", 数据大小: " << audio_frame.dataSize() << " bytes");
+	
+	// 将远端音频数据保存到文件
+	if (m_pRemoteAudioFile && audio_frame.data() && audio_frame.dataSize() > 0) {
+		size_t written = fwrite(audio_frame.data(), 1, audio_frame.dataSize(), m_pRemoteAudioFile);
+		if (written == audio_frame.dataSize()) {
+			LOG_INFO("[音频保存] 成功写入 " << written << " 字节远端音频数据到文件");
+		} else {
+			LOG_ERROR("[音频保存] 写入远端音频数据失败，期望: " << audio_frame.dataSize() << " 字节，实际: " << written << " 字节");
+		}
+		fflush(m_pRemoteAudioFile); // 立即刷新到磁盘
+	}
 }
 
 void RTCVideoEngineWrapper::onMixedAudioFrame(const bytertc::IAudioFrame& audio_frame)
@@ -628,6 +660,146 @@ void RTCVideoEngineWrapper::onFirstRemoteVideoFrameDecoded(const char* stream_id
 	LOG_INFO("[callback] streamId: "<<streamId << " roomId: "<< roomId << " userId: "<< userId << " index: " << stream_info.stream_index << " width: " << info.width << " height: " << info.height);
 }
 
+
+void RTCVideoEngineWrapper::initRemoteAudioFile()
+{
+	// 创建远端音频保存文件，使用时间戳命名
+	time_t now = time(0);
+	struct tm* timeinfo = localtime(&now);
+	char filename[256];
+	snprintf(filename, sizeof(filename), "remote_audio_%04d%02d%02d_%02d%02d%02d.pcm",
+		timeinfo->tm_year + 1900, timeinfo->tm_mon + 1, timeinfo->tm_mday,
+		timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
+	
+	m_pRemoteAudioFile = fopen(filename, "wb");
+	if (m_pRemoteAudioFile) {
+		LOG_INFO("远端音频文件创建成功: " << filename);
+	} else {
+		LOG_ERROR("远端音频文件创建失败: " << filename);
+	}
+}
+
+void RTCVideoEngineWrapper::closeRemoteAudioFile()
+{
+	if (m_pRemoteAudioFile) {
+		fclose(m_pRemoteAudioFile);
+		m_pRemoteAudioFile = nullptr;
+		LOG_INFO("远端音频文件已关闭");
+	}
+}
+
+// IVideoSink 接口实现
+bool RTCVideoEngineWrapper::onFrame(bytertc::IVideoFrame* video_frame)
+{
+	if (!video_frame) {
+		return false;
+	}
+	
+	// 更新最新的视频帧
+	m_pLatestVideoFrame = video_frame;
+	
+	// 检查是否需要保存图片（每10秒一次）
+	auto now = std::chrono::steady_clock::now();
+	auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - m_lastImageSaveTime).count();
+	
+	if (elapsed >= 10) {
+		LOG_INFO("[视频保存] 触发定时保存, elapsed=" << elapsed << " 秒, format=" << video_frame->pixelFormat() 
+			<< ", planes=" << video_frame->numberOfPlanes() << ", size=" << video_frame->width() << "x" << video_frame->height());
+		saveVideoFrameAsImage(video_frame);
+		m_lastImageSaveTime = now;
+	}
+	
+	return true;
+}
+
+int RTCVideoEngineWrapper::getRenderElapse()
+{
+	return 0; // 返回渲染耗时，这里简单返回0
+}
+
+void RTCVideoEngineWrapper::release()
+{
+	// 释放资源，这里不需要特殊处理
+}
+
+void RTCVideoEngineWrapper::saveVideoFrameAsImage(bytertc::IVideoFrame* video_frame)
+{
+	if (!video_frame) {
+		return;
+	}
+
+	// 校验像素格式与平面数，仅处理 I420
+	auto pixel_format = video_frame->pixelFormat();
+	int planes = video_frame->numberOfPlanes();
+	if (pixel_format != bytertc::kVideoPixelFormatI420) {
+		LOG_WARN("[视频保存] 非 I420 像素格式, 跳过保存. format=" << pixel_format);
+		return;
+	}
+	if (planes < 3) {
+		LOG_WARN("[视频保存] 平面数不足, 期望>=3, 实际=" << planes);
+		return;
+	}
+
+	// 创建图片文件名（使用时间戳）
+	time_t now = time(0);
+	struct tm* timeinfo = localtime(&now);
+	char filename[256];
+	snprintf(filename, sizeof(filename), "remote_video_%04d%02d%02d_%02d%02d%02d.yuv",
+		timeinfo->tm_year + 1900, timeinfo->tm_mon + 1, timeinfo->tm_mday,
+		timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
+	
+	FILE* file = fopen(filename, "wb");
+	if (!file) {
+		LOG_ERROR("无法创建视频图片文件: " << filename);
+		return;
+	}
+	
+	// 获取视频帧信息
+	int width = video_frame->width();
+	int height = video_frame->height();
+	int y_stride = video_frame->planeStride(0);
+	int u_stride = video_frame->planeStride(1);
+	int v_stride = video_frame->planeStride(2);
+	int64_t ts_us = video_frame->timestampUs();
+
+	LOG_INFO("[视频保存] 保存远端视频帧 - 文件: " << filename
+		<< ", 尺寸: " << width << "x" << height
+		<< ", format=I420, planes=" << planes
+		<< ", stride(Y: " << y_stride << ", U: " << u_stride << ", V: " << v_stride << ")"
+		<< ", ts_us=" << ts_us);
+
+	// 逐行写入，避免 stride 造成的行尾填充影响
+	const uint8_t* y_data = video_frame->planeData(0);
+	const uint8_t* u_data = video_frame->planeData(1);
+	const uint8_t* v_data = video_frame->planeData(2);
+	if (!y_data || !u_data || !v_data) {
+		LOG_ERROR("[视频保存] 平面数据为空, 取消写入");
+		fclose(file);
+		return;
+	}
+
+	// Y 平面
+	size_t total_written = 0;
+	for (int r = 0; r < height; ++r) {
+		const uint8_t* row = y_data + r * y_stride;
+		total_written += fwrite(row, 1, width, file);
+	}
+
+	// U/V 平面（4:2:0）
+	int uv_width = (width + 1) / 2;
+	int uv_height = (height + 1) / 2;
+	for (int r = 0; r < uv_height; ++r) {
+		const uint8_t* row = u_data + r * u_stride;
+		total_written += fwrite(row, 1, uv_width, file);
+	}
+	for (int r = 0; r < uv_height; ++r) {
+		const uint8_t* row = v_data + r * v_stride;
+		total_written += fwrite(row, 1, uv_width, file);
+	}
+
+	fclose(file);
+	LOG_INFO("[视频保存] 写入完成: " << total_written << " 字节 -> " << filename);
+}
 
 RTCVideoEngineWrapper *RTCVideoEngineWrapper::instance()
 {

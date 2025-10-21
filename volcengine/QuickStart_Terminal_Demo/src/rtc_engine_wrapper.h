@@ -6,7 +6,8 @@
 struct StuVideoCaptureConfig;
 class RTCVideoEngineWrapper:public bytertc::IRTCEngineEventHandler,
 	public bytertc::IRTCRoomEventHandler,
-	public bytertc::IAudioFrameObserver
+	public bytertc::IAudioFrameObserver,
+	public bytertc::IVideoSink
 {
 public:
 	RTCVideoEngineWrapper();
@@ -21,6 +22,9 @@ protected:
 	int initVideoConfig();
 	void pushExternalVideoFrame();
 	void pushExternalAudioFrame();
+	void initRemoteAudioFile();
+	void closeRemoteAudioFile();
+	void saveVideoFrameAsImage(bytertc::IVideoFrame* video_frame);
 protected:
 	//bytertc::IRTCVideoEventHandler
 	void onConnectionStateChanged(bytertc::ConnectionState state) override;
@@ -48,6 +52,11 @@ protected:
 	void onRemoteUserAudioFrame(const char* stream_id, const bytertc::StreamInfo& stream_info, const bytertc::IAudioFrame& audio_frame) override;
 	void onMixedAudioFrame(const bytertc::IAudioFrame& audio_frame) override;
 	void onCaptureMixedAudioFrame(const bytertc::IAudioFrame& audio_frame) override;
+
+	// IVideoSink 视频帧回调
+	bool onFrame(bytertc::IVideoFrame* video_frame) override;
+	int getRenderElapse() override;
+	void release() override;
 
 protected:
 		//bytertc::IRTCRoomEventHandler
@@ -81,6 +90,13 @@ private:
 	std::vector<uint8_t> m_vecAudioPCMData;
 	int				     m_nCurrentAudioFrameIndex;
 	int					 m_nTotalAudioFrames;
+	
+	// 音频文件保存相关
+	FILE* m_pRemoteAudioFile = nullptr;      // 远端用户音频文件
+	
+	// 视频图片保存相关
+	std::chrono::steady_clock::time_point m_lastImageSaveTime;  // 上次保存图片的时间
+	bytertc::IVideoFrame* m_pLatestVideoFrame = nullptr;        // 最新的视频帧
 	//video	
 	std::vector<uint8_t> m_vecVideoYUVData;
 	int				     m_nCurrentVideoFrameIndex;
