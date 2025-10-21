@@ -200,3 +200,32 @@ build/
 步骤5 打开终端，分别进入不同用户对应的目录，启动进程
 如进入build/user_0 目录 运行命令行： ./rtccli
 其他用户以此类推。如果需要对某个用户进程做特殊的修改，与前面介绍类似，修改配置文件config.json，重启进程即可。 
+```
+
+## 快速开始
+
+### 编译
+
+```bash
+./build_simple.sh
+```
+
+### 运行
+
+```bash
+sh run_no_display.sh
+```
+
+## 音视频文件播放
+
+### 音频读取
+
+```bash
+ffplay -f s32le -ar 48000 -i remote_audio_xxx.pcm
+```
+
+### 图像读取
+
+```bash
+ffmpeg -f rawvideo -pixel_format yuv420p -video_size 640x480 -i remote_video_xxx.yuv -frames:v 1 output.png
+```
